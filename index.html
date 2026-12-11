@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>CAM-Prozessor – STEP zu GRBL-G-Code</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+      }
+    }
+  </script>
+  <script src="vendor/clipper.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">CAM-Prozessor <span>STEP → GRBL</span></div>
+    <div class="actions">
+      <label class="btn primary">STEP öffnen…<input type="file" id="fileStep" accept=".step,.stp,.STEP,.STP" hidden></label>
+      <select id="selDeflection" title="Genauigkeit der Tessellierung (Sehnenfehler)">
+        <option value="0.005">Fein (0,005 mm)</option>
+        <option value="0.01" selected>Normal (0,01 mm)</option>
+        <option value="0.05">Grob (0,05 mm)</option>
+      </select>
+      <span class="sep"></span>
+      <button id="btnSaveProject" class="btn">Projekt speichern</button>
+      <label class="btn">Projekt laden<input type="file" id="fileProject" accept=".json" hidden></label>
+    </div>
+    <div id="status" class="status">Keine Datei geladen</div>
+  </header>
+
+  <main>
+    <!-- Linke Spalte: Setup -->
+    <aside id="left" class="panel">
+      <section>
+        <h2>Modell</h2>
+        <div id="modelInfo" class="muted">–</div>
+        <div class="row wrap">
+          <span class="lbl">Drehen:</span>
+          <button class="btn sm" data-rot="x">X +90°</button>
+          <button class="btn sm" data-rot="y">Y +90°</button>
+          <button class="btn sm" data-rot="z">Z +90°</button>
+        </div>
+        <div class="row wrap">
+          <button class="btn sm" id="btnFaceUp" title="Gewählte ebene Fläche wird zur Oberseite (+Z)">Gewählte Fläche nach oben</button>
+          <button class="btn sm" id="btnResetOrient">Zurücksetzen</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Rohteil</h2>
+        <div class="grid2">
+          <label>Aufmaß X/Y <input type="number" id="stockXY" value="2" step="0.5" min="0"></label>
+          <label>Aufmaß oben <input type="number" id="stockTop" value="1" step="0.5" min="0"></label>
+          <label>Aufmaß unten <input type="number" id="stockBottom" value="0" step="0.5" min="0"></label>
+        </div>
+        <div id="stockInfo" class="muted"></div>
+      </section>
+
+      <section>
+        <h2>Werkstück-Nullpunkt (G54)</h2>
+        <div class="grid2">
+          <label>Bezug
+            <select id="wcsRef"><option value="stock">Rohteil</option><option value="part">Bauteil</option></select>
+          </label>
+          <label>X
+            <select id="wcsX"><option value="min">links</option><option value="mid">Mitte</option><option value="max">rechts</option></select>
+          </label>
+          <label>Y
+            <select id="wcsY"><option value="min">vorne</option><option value="mid">Mitte</option><option value="max">hinten</option></select>
+          </label>
+          <label>Z
+            <select id="wcsZ"><option value="top">Oberkante</option><option value="bottom">Unterkante</option></select>
+          </label>
+        </div>
+        <div class="row wrap">
+          <button class="btn sm" id="btnPickOrigin" title="Eckpunkt oder Bohrungsmitte im Modell anklicken">Punkt im Modell wählen</button>
+          <button class="btn sm" id="btnOriginPreset">Vorgabe verwenden</button>
+        </div>
+        <div id="wcsInfo" class="muted"></div>
+      </section>
+
+      <section>
+        <h2>Maschine</h2>
+        <div class="grid2">
+          <label>Sicherheitshöhe über Rohteil <input type="number" id="safeAbove" value="5" step="1" min="0.5"></label>
+          <label>Annäherungsabstand <input type="number" id="clearance" value="1" step="0.5" min="0.1"></label>
+          <label>Eilgang (mm/min, für Zeitschätzung) <input type="number" id="rapidRate" value="2000" step="100"></label>
+          <label>Spindel-Hochlauf (s) <input type="number" id="spindleDelay" value="3" step="1" min="0"></label>
+        </div>
+      </section>
+
+      <section>
+        <h2>Werkzeuge <button class="btn sm right" id="btnAddTool">+ Neu</button></h2>
+        <table class="list" id="toolTable"></table>
+      </section>
+
+      <section>
+        <h2>Erkannte Bohrungen</h2>
+        <div id="holeList" class="muted">–</div>
+      </section>
+    </aside>
+
+    <!-- Mitte: 3D-Ansicht -->
+    <div id="center">
+      <div class="toolbar">
+        <div class="seg">
+          <button class="btn sm" data-view="iso">Iso</button>
+          <button class="btn sm" data-view="top">Oben</button>
+          <button class="btn sm" data-view="front">Vorne</button>
+          <button class="btn sm" data-view="right">Rechts</button>
+          <button class="btn sm" data-view="left">Links</button>
+          <button class="btn sm" data-view="back">Hinten</button>
+        </div>
+        <div class="seg">
+          <label class="chk"><input type="checkbox" id="showModel" checked> Modell</label>
+          <label class="chk"><input type="checkbox" id="xrayModel"> Transparent</label>
+          <label class="chk"><input type="checkbox" id="showStock" checked> Rohteil</label>
+          <label class="chk"><input type="checkbox" id="showPaths" checked> Wege</label>
+          <label class="chk"><input type="checkbox" id="showRapids" checked> Eilgänge</label>
+        </div>
+        <div class="seg"><button class="btn sm" id="btnClearSel">Auswahl aufheben</button></div>
+      </div>
+      <div id="viewport">
+        <div id="dropHint" class="drop-hint">STEP-Datei hierher ziehen oder „STEP öffnen…“</div>
+        <div id="modeBanner" class="mode-banner hidden"></div>
+      </div>
+      <div id="selInfo" class="sel-info">Klick: Fläche wählen · Strg/Shift+Klick: mehrere · Linke Maus ziehen: drehen · Rechte/Mittlere Maus: verschieben · Rad: zoomen</div>
+      <div id="simBar" class="sim-bar">
+        <button class="btn sm" id="simPlay">▶</button>
+        <input type="range" id="simSlider" min="0" max="1000" value="1000">
+        <label class="chk"><input type="checkbox" id="simMaterial"> Materialabtrag</label>
+        <select id="simSpeed">
+          <option value="0.25">0,25×</option><option value="1" selected>1×</option><option value="4">4×</option><option value="16">16×</option><option value="64">64×</option>
+        </select>
+        <span id="simInfo" class="muted"></span>
+      </div>
+    </div>
+
+    <!-- Rechte Spalte: Operationen -->
+    <aside id="right" class="panel">
+      <section>
+        <h2>Operationen</h2>
+        <div class="row wrap">
+          <button class="btn sm" data-addop="facing">+ Planen</button>
+          <button class="btn sm" data-addop="pocket">+ Tasche</button>
+          <button class="btn sm" data-addop="contour">+ Kontur</button>
+          <button class="btn sm" data-addop="drill">+ Bohren</button>
+        </div>
+        <ul id="opList" class="oplist"></ul>
+      </section>
+      <section id="opEditor" class="hidden"></section>
+      <section>
+        <h2>G-Code</h2>
+        <div class="grid2">
+          <label>Werkzeugwechsel
+            <select id="toolChange">
+              <option value="pause">Eine Datei, M0-Pause</option>
+              <option value="split">Eine Datei je Werkzeug</option>
+            </select>
+          </label>
+          <label class="chk"><input type="checkbox" id="parkXY"> Am Ende auf X0 Y0 fahren</label>
+        </div>
+        <div class="row wrap">
+          <button class="btn primary" id="btnCompute">Alle berechnen</button>
+          <button class="btn" id="btnPreview">Vorschau</button>
+          <button class="btn" id="btnDownload">Herunterladen</button>
+        </div>
+        <div id="gcodeInfo" class="muted"></div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="dlgTool">
+    <form method="dialog" id="toolForm">
+      <h3>Werkzeug</h3>
+      <div class="grid2">
+        <label>Nr. (T) <input type="number" name="number" min="1" step="1"></label>
+        <label>Bezeichnung <input type="text" name="name"></label>
+        <label>Typ
+          <select name="type"><option value="flat">Schaftfräser</option><option value="drill">Bohrer</option></select>
+        </label>
+        <label>Durchmesser (mm) <input type="number" name="diameter" step="0.01" min="0.1"></label>
+        <label>Drehzahl (1/min) <input type="number" name="rpm" step="100"></label>
+        <label>Vorschub (mm/min) <input type="number" name="feed" step="10"></label>
+        <label>Eintauchvorschub (mm/min) <input type="number" name="plunge" step="10"></label>
+        <label>Zustellung (mm) <input type="number" name="stepdown" step="0.1" min="0.05"></label>
+      </div>
+      <div class="row right">
+        <button class="btn danger" value="delete" id="btnToolDelete">Löschen</button>
+        <span class="flex"></span>
+        <button class="btn" value="cancel" formnovalidate>Abbrechen</button>
+        <button class="btn primary" value="ok">Übernehmen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgGcode" class="wide">
+    <div class="row"><h3 id="gcodeTitle">G-Code</h3><span class="flex"></span><select id="gcodeFileSel"></select><button class="btn" id="btnCloseGcode">Schließen</button></div>
+    <pre id="gcodeText"></pre>
+  </dialog>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
